@@ -10,12 +10,16 @@ function createGame(random=Math.random,fx=()=>{}){
   const g={blocks,pillars,towers,state:'ready',reward:0,destroyed:0,fullDemolition:false,
     cumulative:saved.cumulative||0,best:saved.best||0,get rank(){return ranks[tier(this.cumulative)]},
     isNarigin:random()<.12,time:0,combo:0,mult:1,get totalBlocks(){return blocks.length},tapPillar,step}
-  function tower(x,w,h,n,main){
+  const types=['スリムタワー','ワイドビル','ステップタワー','ツインタワー','オーバーハング']
+  const kind=Math.floor(random()*types.length),extra=Math.floor(random()*2)
+  const luck={safe:0,events:[],bonus:0}
+  Object.assign(g,{buildingType:types[kind],patterns:[],luck})
+  function tower(center,width,h,n,main,shape=()=>[center,width]){
     const rows=[]
     towers.push(rows)
     const rich=main&&g.isNarigin, carAt=Math.floor(n*(.3+.35*random()))
     for(let i=0;i<n;i++){
-      const bottom=ground-i*h
+      const [x,w]=shape(i),bottom=ground-i*h
       const row={i,rows,x,bottom,parts:[],main,rich}
       rows.push(row)
       function add(type,dx,dy,width,height){
@@ -31,7 +35,7 @@ function createGame(random=Math.random,fx=()=>{}){
       const office=main&&(i===n-1||rich&&i%3===1)
       if(office)add('office',0,(h-8)/2,w-60,h-8)
       else{
-        const count=main?4:2,ww=(w-60)/count
+        const count=main?Math.round((w-60)/24):2,ww=(w-60)/count
         for(let k=0;k<count;k++)add('glass',(k-(count-1)/2)*ww,(h-8)/2,ww,h-8)
         if(main&&(i===carAt||rich))add('car',0,13,85,26)
       }
@@ -39,19 +43,37 @@ function createGame(random=Math.random,fx=()=>{}){
       if(main&&i===n-1)add('pool',0,h+12,144,24)
     }
   }
-  tower(145,206,46,10+Math.floor(random()*3),true)
-  tower(357,130,42,4+Math.floor(random()*3),false)
+  // Load-bearing joints are at the base, setback, connecting floor or cantilever.
+  const [joint,side,mode]=[
+    [0,-1,'横倒し'],[0,1,'沈み込み'],[2,-1,'パンケーキ'],[1,1,'ドミノ'],[3,1,'吹き飛び']
+  ][kind]
+  switch(kind){
+    case 0: tower(265,154,41,11+extra,true);tower(87,132,44,4,false);break
+    case 1: tower(225,404,53,6+extra,true);break
+    case 2: tower(225,390,47,9+extra,true,i=>[225,390-58*Math.floor(i/2)]);break
+    case 3: tower(119,190,46,9+extra,true);tower(331,190,46,9,false);break
+    case 4: tower(134,164,49,9+extra,true,i=>i<4?[134,164]:[238,372]);break
+  }
+  towers[0][joint].columns[side>0?1:0].joint=true
+  // Draw hidden loot only after the visible layout is complete.
+  const floors=blocks.filter(b=>b.type==='floor')
+  const safe=random()<.6?floors[Math.floor(random()*floors.length)]:null
+  let origin,pattern,critical,event,wind=0
+  function record(name){
+    if(!g.patterns.includes(name))g.patterns.push(name)
+  }
   let last=-10,idle=0
   // A cracked storey transfers the loss of support upward with a delay.
   function fail(row,dir){
     if(row.start!=null)return
-    row.start=g.time+.19
+    row.start=g.time+(pattern==='沈み込み' ? .27 : .19)
     row.dir=dir
   }
   function destroy(b,dir){
     if(b.status==='dead')return
     b.status='dead'
     if(b.type==='pillar'||b.type==='floor')fail(b.row,dir)
+    if(b===safe)luck.safe++
     g.combo=g.time-last<.84?g.combo+1:1
     last=g.time
     g.mult=[1,2,5,10,30,100][[3,7,15,28,55].filter(n=>g.combo>=n).length]
@@ -64,25 +86,61 @@ function createGame(random=Math.random,fx=()=>{}){
     const b=pillars[i]
     if(!b||g.state!=='ready')return
     g.state='collapsing'
-    destroy(b,Math.sign(b.x-b.row.x))
+    const dir=Math.sign(b.x-b.row.x),r=b.row
+    origin=r.i
+    critical=r.main&&r.i===joint&&dir===side
+    pattern=critical?mode:r.i>=r.rows.length-2?'吹き飛び':
+      towers.length>1&&dir===(r.main?(kind===0?-1:1):(kind===0?1:-1))?'横倒し':
+      dir<0?'沈み込み':'パンケーキ'
+    const roll=random()
+    event=roll<.05?'大当たり':roll<.25?'連鎖賞':roll<.4?'強風':null
+    destroy(b,dir)
   }
   function release(row){
     row.released=true
+    const style=row.domino?'ドミノ':pattern
+    record(style)
+    const below=row.rows[row.i-1]
+    if((critical||style==='パンケーキ'&&row.i===origin)&&below)fail(below,row.dir)
+    if(critical&&row.main&&row.i===joint&&towers.length>1){
+      const next=towers[1][0]
+      next.domino=true
+      fail(next,row.dir)
+      next.start+=.55
+    }
     const above=row.rows[row.i+1]
-    if(above)fail(above,row.dir)
+    if(above){above.domino=row.domino;fail(above,row.dir)}
     for(const b of row.parts){
       if(b.status!=='fixed')continue
+      if(!critical&&row.i===0&&(b.type==='pillar'||b.type==='glass'&&(b.x-row.x)*row.dir<0)){b.braced=true;continue}
       b.status='moving'
       const lean=(b.x-row.x)*row.dir/100
       b.vx=row.dir*(42+row.i*7+lean*16)
       b.spin=row.dir*(.34+row.i*.045+lean*.25)
       b.v=14+lean*12
+      if(style==='パンケーキ'){b.v=155;b.vx=5*row.dir;b.spin=.03}
+      if(style==='沈み込み'){b.v=48;b.vx=12*row.dir;b.spin=.12*row.dir}
+      if(style==='吹き飛び'){
+        b.vx=(Math.sign(b.x-row.x)||row.dir)*210
+        b.v=-95;b.spin=b.vx/95
+      }
+      if(style==='ドミノ'){b.vx*=1.65;b.spin*=2}
+      b.vx+=wind
     }
   }
   function step(){
     if(g.state!=='collapsing')return
     g.time+=dt
     if(g.time-last>=.84){g.combo=0;g.mult=1}
+    if(event&&g.time>=.32){
+      luck.events.push(event)
+      if(event==='強風'){
+        wind=random()<.5?-95:95
+        record('横流れ')
+        for(const b of blocks)if(b.status==='moving')b.vx+=wind
+      }
+      event=null
+    }
     let active=false
     for(const rows of towers)for(const r of rows){
       if(r.start!=null&&!r.released){
@@ -92,6 +150,11 @@ function createGame(random=Math.random,fx=()=>{}){
     }
     for(const b of blocks){
       if(b.status==='rest'){
+        if(critical&&g.time>b.settled+.22){
+          destroy(b,b.row.dir)
+          continue
+        }
+        if(critical)active=true
         if(b.support?.status==='dead'||b.support?.status==='moving'){
           b.status='moving';b.support=null
         }else if(b.crush){
@@ -119,18 +182,25 @@ function createGame(random=Math.random,fx=()=>{}){
       if(b.y+b.h/2<top)continue
       const speed=Math.hypot(b.v,b.vx*.65),dir=b.x>(hit?.row.x??225)?1:-1
       b.y=top-b.h/2
-      if(hit&&speed>(hit.type==='floor'?170:110))destroy(hit,dir)
+      // Intact lower decks absorb local impacts outside the load-bearing joint.
+      const reinforced=hit?.braced||hit&&!critical&&hit.status==='fixed'&&hit.row.i<origin&&hit.row.rows===b.row.rows
+      if(hit&&!reinforced&&speed>(hit.type==='floor'?170:110))destroy(hit,dir)
       if(speed>(b.type==='glass'?54:105))destroy(b,dir)
       else{
-        b.status='rest';b.support=hit;b.v=0
-        b.crush=hit&&b.type!=='glass'&&(hit.type!=='floor'||b.type==='floor')?g.time+1.05:0
+        b.status='rest';b.settled=g.time;b.support=hit;b.v=0
+        b.crush=hit&&!reinforced&&b.type!=='glass'&&(hit.type!=='floor'||b.type==='floor')?g.time+1.05:0
       }
     }
     idle=active?0:idle+dt
-    if(idle>1.45||g.time>=25){
+    if(idle>1.45||g.time>=25-1e-9){
       g.state='result'
       g.fullDemolition=g.destroyed/g.totalBlocks>=.98
       if(g.fullDemolition)g.reward*=3
+      const base=g.reward
+      luck.safeBonus=luck.safe*base*.4
+      luck.eventBonus=luck.events.includes('大当たり')?base*2:luck.events.includes('連鎖賞')?base*.6:0
+      luck.bonus=luck.safeBonus+luck.eventBonus
+      g.reward+=luck.bonus
       g.previous=g.best;g.best=Math.max(g.best,g.reward)
       g.cumulative+=g.reward
       try{localStorage.setItem(key,JSON.stringify({best:g.best,cumulative:g.cumulative}))}catch{}
@@ -207,7 +277,7 @@ function start(){
   function reset(){
     g=createGame(Math.random,effects);particles=[];pop=shake=0
     window.__kaitai={tapPillar:g.tapPillar,get pillars(){return g.state==='ready'?g.pillars.map(({x,y})=>({x,y})):[]}}
-    for(const k of ['state','reward','destroyed','totalBlocks','fullDemolition','cumulative','rank','isNarigin'])
+    for(const k of ['state','reward','destroyed','totalBlocks','fullDemolition','cumulative','rank','isNarigin','buildingType','patterns','luck'])
       Object.defineProperty(window.__kaitai,k,{get:()=>g[k]})
   }
   reset()
@@ -243,17 +313,6 @@ function start(){
         for(let a=x+13;a<x+43;a+=10)for(let b=y+9;b<680;b+=15)box(a,b,5,8,'#dbffff73')
       }
     }
-    // Lattice crane above the shorter building.
-    const steel='#385d83'
-    box(375,272,5,261,steel);box(396,272,5,261,steel)
-    for(let y=275;y<492;y+=21)poly(steel,378,y,398,y+20,398,y+25,378,y+5)
-    poly(steel,288,288,387,236,432,288,426,288,387,240,294,288)
-    box(384,234,6,63,steel);box(383,230,8,6,red)
-    box(273,286,164,15,'#ffc340',1,steel,3)
-    for(let x=275;x<430;x+=15)poly(steel,x,288,x+12,299,x+16,299,x+4,288)
-    box(411,301,24,21,steel);box(356,300,26,24,'#ffa62c',2,steel,3);box(359,303,15,13,'#b6edff')
-    box(307,301,2,54,steel);box(301,352,14,11,gold,2,steel)
-    label('J',308,370,16,steel)
     box(-10,ground,470,120,'#374665');box(-10,ground,470,6,'#bbcde0')
     for(let x=0;x<470;x+=55)box(x,706,31,4,'#8898b2')
   }
@@ -272,6 +331,7 @@ function start(){
       box(x+2,y+2,4,h-8,'#fff9ab')
       for(const j of [-6,2])poly(ink,-8,j-2,0,j+2,8,j-2,8,j+3,0,j+7,-8,j+3)
       box(x,y,w,3,'#fff7a1');box(x,-y-4,w,3,'#ff9222')
+      if(b.joint)for(const j of [-1,1])box(-12,j*(h/2-5)-2,24,4,'#ff5836',1,ink,1)
     }else if(type==='glass'){
       box(x,y,w,h,row.rich?'#ef9c20':row.main?'#1e548c':'#38517d',0,ink)
       box(x+3,y+4,w-6,h-9,gradient(y,h,...(row.rich?['#ffe352','#ff9136']:row.main?['#77eeff','#2287db']:['#bcbcff','#6078c3'])))
@@ -280,8 +340,8 @@ function start(){
     }else if(type==='office'){
       box(x,y,w,h,gradient(y,h,'#fff57e','#ff9b0a'),0,ink,3)
       for(const s of [-1,1]){
-        box(s*61-5,y,10,h,'#ffe577',0,'#ce7000')
-        label('✦',s*44,0,18,white)
+        box(s*(w/2-8)-5,y,10,h,'#ffe577',0,'#ce7000')
+        label('✦',s*Math.min(44,w/2-16),0,18,white)
       }
       poly('#953714',-25,-10,-12,-2,0,-15,12,-2,25,-10,19,9,-19,9)
       box(-19,11,38,3,'#953714');label('◆',0,0,13,gold)
@@ -312,13 +372,18 @@ function start(){
       box(190,11,246,72,'#071327',10,'#374767')
       label('解 体 報 酬',313,29,15,'#a7c7eb')
       label(money(0),313,59,37,gold)
+      box(12,113,200,34,ink,8)
+      label(g.buildingType,112,130,19,white,184)
+      label('柱の赤い帯に注目！',225,705,14,gold,240,4)
       if(g.isNarigin){
-        box(265,119,173,38,ink,8,gold)
-        label('★ 成金タワー ★',351,138,19,gold)
+        box(265,111,173,38,ink,8,gold)
+        label('★ 成金タワー ★',351,130,19,gold)
       }
     }else{
       label('解 体 報 酬',225,19,16,'#a7c7eb')
       label(money(g.reward),225,59,49+15*pop,pop>.57?white:gold,390+54*pop,6)
+      const news=[g.luck.safe?'金庫ヒット +40%':'',...g.luck.events.map(e=>e==='連鎖賞'?'連鎖賞 +60%':e==='大当たり'?'大当たり +200%':e)].filter(Boolean)
+      if(news.length)label(news.join('  /  '),225,169,20,gold,410,6)
       if(g.combo)label(g.combo+' COMBO  ×'+g.mult,225,131,29+pop*4,gold,415,8)
     }
     box(0,720,450,80,ink)
@@ -337,7 +402,11 @@ function start(){
   function result(){
     box(0,0,450,800,'#06112ad9')
     box(20,57,410,704,ink,22,'#587595',3)
-    label('◆  解 体 結 果  ◆',225,103,23,gold)
+    label('◆  解 体 結 果  ◆',225,85,21,gold)
+    label(g.buildingType+'  /  '+g.patterns.join('・'),225,119,16,white,374)
+    const {safe,events,safeBonus,eventBonus}=g.luck
+    label([safe?'金庫 +'+money(safeBonus):'金庫なし',events[0]||'イベントなし'].join('　')+
+      (eventBonus?' +'+money(eventBonus):''),225,389,15,gold,370)
     label('最終報酬',225,154,18)
     label(money(g.reward),225,205,53,gold,380)
     const pct=Math.floor(100*g.destroyed/g.totalBlocks)
@@ -362,7 +431,7 @@ function start(){
     const delta=Math.min(.1,(now-prev)/1000);prev=now;clock+=delta
     if(g.state==='collapsing'){
       started??=now
-      acc+=delta*.64
+      acc+=delta*(now-started<12000 ? .64 : 1.4)
       while(acc>=dt){g.step();acc-=dt}
       if(now-started>=24990&&g.state==='collapsing'){g.time=25;g.step()}
       if(g.state==='result')[523,659,784,1046].forEach((f,i)=>note(f,.12,.46,i*.105))
