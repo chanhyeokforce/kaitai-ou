@@ -1,0 +1,385 @@
+'use strict'
+const prices={glass:5000,floor:50000,pillar:10000,car:800000,pool:3000000,office:50000000}
+const ranks=['見習い','ハンマー係','現場監督','解体社長','都市の天敵','更地の神']
+const limits=[0,3e7,3e8,3e9,3e10,3e11], key='kaitaiou_v1', ground=691, dt=1/60
+const tier=n=>limits.filter(x=>n>=x).length-1
+function createGame(random=Math.random,fx=()=>{}){
+  let saved={}
+  try{saved=JSON.parse(localStorage.getItem(key))||{}}catch{}
+  const blocks=[],pillars=[], towers=[]
+  const g={blocks,pillars,towers,state:'ready',reward:0,destroyed:0,fullDemolition:false,
+    cumulative:saved.cumulative||0,best:saved.best||0,get rank(){return ranks[tier(this.cumulative)]},
+    isNarigin:random()<.12,time:0,combo:0,mult:1,get totalBlocks(){return blocks.length},tapPillar,step}
+  function tower(x,w,h,n,main){
+    const rows=[]
+    towers.push(rows)
+    const rich=main&&g.isNarigin, carAt=Math.floor(n*(.3+.35*random()))
+    for(let i=0;i<n;i++){
+      const bottom=ground-i*h
+      const row={i,rows,x,bottom,parts:[],main,rich}
+      rows.push(row)
+      function add(type,dx,dy,width,height){
+        const b={type,x:x+dx,y:bottom-dy,w:width,h:height,row,a:0,v:0,vx:0,spin:0,status:'fixed'}
+        blocks.push(b);row.parts.push(b)
+        return b
+      }
+      row.columns=[-1,1].map(s=>{
+        const b=add('pillar',s*(w/2-17),(h-8)/2,26,h-8)
+        pillars.push(b)
+        return b
+      })
+      const office=main&&(i===n-1||rich&&i%3===1)
+      if(office)add('office',0,(h-8)/2,w-60,h-8)
+      else{
+        const count=main?4:2,ww=(w-60)/count
+        for(let k=0;k<count;k++)add('glass',(k-(count-1)/2)*ww,(h-8)/2,ww,h-8)
+        if(main&&(i===carAt||rich))add('car',0,13,85,26)
+      }
+      row.slab=add('floor',0,h-4,w,8)
+      if(main&&i===n-1)add('pool',0,h+12,144,24)
+    }
+  }
+  tower(145,206,46,10+Math.floor(random()*3),true)
+  tower(357,130,42,4+Math.floor(random()*3),false)
+  let last=-10,idle=0
+  // A cracked storey transfers the loss of support upward with a delay.
+  function fail(row,dir){
+    if(row.start!=null)return
+    row.start=g.time+.19
+    row.dir=dir
+  }
+  function destroy(b,dir){
+    if(b.status==='dead')return
+    b.status='dead'
+    if(b.type==='pillar'||b.type==='floor')fail(b.row,dir)
+    g.combo=g.time-last<.84?g.combo+1:1
+    last=g.time
+    g.mult=[1,2,5,10,30,100][[3,7,15,28,55].filter(n=>g.combo>=n).length]
+    const old=g.reward
+    g.reward+=prices[b.type]*g.mult
+    g.destroyed++
+    fx(b,g,String(old).length<String(g.reward).length)
+  }
+  function tapPillar(i){
+    const b=pillars[i]
+    if(!b||g.state!=='ready')return
+    g.state='collapsing'
+    destroy(b,Math.sign(b.x-b.row.x))
+  }
+  function release(row){
+    row.released=true
+    const above=row.rows[row.i+1]
+    if(above)fail(above,row.dir)
+    for(const b of row.parts){
+      if(b.status!=='fixed')continue
+      b.status='moving'
+      const lean=(b.x-row.x)*row.dir/100
+      b.vx=row.dir*(42+row.i*7+lean*16)
+      b.spin=row.dir*(.34+row.i*.045+lean*.25)
+      b.v=14+lean*12
+    }
+  }
+  function step(){
+    if(g.state!=='collapsing')return
+    g.time+=dt
+    if(g.time-last>=.84){g.combo=0;g.mult=1}
+    let active=false
+    for(const rows of towers)for(const r of rows){
+      if(r.start!=null&&!r.released){
+        active=true
+        if(g.time>=r.start)release(r)
+      }
+    }
+    for(const b of blocks){
+      if(b.status==='rest'){
+        if(b.support?.status==='dead'||b.support?.status==='moving'){
+          b.status='moving';b.support=null
+        }else if(b.crush){
+          active=true
+          if(g.time>=b.crush)destroy(b.support,Math.sign(b.vx)||1)
+        }
+      }
+      if(b.status!=='moving')continue
+      active=true
+      b.v+=235*dt
+      b.x+=b.vx*dt;b.y+=b.v*dt;b.a+=b.spin*dt
+      if(b.x<b.w/2||b.x>450-b.w/2){
+        b.x=Math.max(b.w/2,Math.min(450-b.w/2,b.x));b.vx*=-.24
+      }
+      let hit=null,top=ground
+      for(const c of blocks){
+        if(c.status!=='fixed'&&c.status!=='rest')continue
+        const edge=c.y-c.h/2
+        if(edge>=top||b.y+b.h/2<edge||b.y-b.h/2>=c.y+c.h/2||
+          Math.abs(c.x-b.x)>=(b.w+c.w)/2-1)continue
+        // Ignore pre-existing overlaps such as parked cars behind windows.
+        if(c.row===b.row&&c.status==='fixed')continue
+        top=edge;hit=c
+      }
+      if(b.y+b.h/2<top)continue
+      const speed=Math.hypot(b.v,b.vx*.65),dir=b.x>(hit?.row.x??225)?1:-1
+      b.y=top-b.h/2
+      if(hit&&speed>(hit.type==='floor'?170:110))destroy(hit,dir)
+      if(speed>(b.type==='glass'?54:105))destroy(b,dir)
+      else{
+        b.status='rest';b.support=hit;b.v=0
+        b.crush=hit&&b.type!=='glass'&&(hit.type!=='floor'||b.type==='floor')?g.time+1.05:0
+      }
+    }
+    idle=active?0:idle+dt
+    if(idle>1.45||g.time>=25){
+      g.state='result'
+      g.fullDemolition=g.destroyed/g.totalBlocks>=.98
+      if(g.fullDemolition)g.reward*=3
+      g.previous=g.best;g.best=Math.max(g.best,g.reward)
+      g.cumulative+=g.reward
+      try{localStorage.setItem(key,JSON.stringify({best:g.best,cumulative:g.cumulative}))}catch{}
+    }
+  }
+  return g
+}
+if(typeof module!=='undefined')module.exports=createGame
+if(typeof window!=='undefined')start()
+
+function start(){
+  const canvas=document.querySelector('canvas'),c=canvas.getContext('2d')
+  c.scale(2,2)
+  const ink='#101e38',gold='#ffda32',white='#fff',red='#ff4834'
+  const money=n=>n.toLocaleString('en-US')+'円'
+  function box(x,y,w,h,color,r=0,stroke='',line=2){
+    c.beginPath();c.roundRect(x,y,w,h,r);c.fillStyle=color;c.fill()
+    if(stroke){c.lineWidth=line;c.strokeStyle=stroke;c.stroke()}
+  }
+  function poly(color,...pts){
+    c.beginPath()
+    for(let i=0;i<pts.length;i+=2)c.lineTo(pts[i],pts[i+1])
+    c.closePath();c.fillStyle=color;c.fill()
+  }
+  function gradient(y,h,...colors){
+    const gr=c.createLinearGradient(0,y,0,y+h)
+    colors.forEach((v,i)=>gr.addColorStop(i/(colors.length-1),v))
+    return gr
+  }
+  function label(str,x,y,size,color=white,max=440,outline=0,align='center'){
+    c.font='1000 '+size+'px Arial,"Noto Sans CJK JP",sans-serif'
+    c.textAlign=align;c.textBaseline='middle';c.lineJoin='round'
+    if(outline){c.strokeStyle=ink;c.lineWidth=outline;c.strokeText(str,x,y,max)}
+    c.fillStyle=color;c.fillText(str,x,y,max)
+    c.lineWidth=size*.025;c.strokeStyle=color;c.strokeText(str,x,y,max)
+  }
+  function hazard(y){
+    box(0,y,450,10,ink)
+    for(let x=-20;x<460;x+=30)poly(gold,x,y,x+15,y,x+7,y+10,x-8,y+10)
+  }
+  let g,particles=[],shake=0,pop=0,clock=0,ac,noise,lastSound=-1
+  function sound(){
+    if(!window.AudioContext)return
+    if(!ac){
+      ac=new AudioContext()
+      noise=ac.createBuffer(1,ac.sampleRate*.25,ac.sampleRate)
+      const data=noise.getChannelData(0)
+      for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1
+    }
+    ac.resume()
+  }
+  function note(freq,vol,duration,delay=0){
+    if(!ac)return
+    const t=ac.currentTime+delay,o=freq?ac.createOscillator():ac.createBufferSource(),v=ac.createGain()
+    if(freq){o.frequency.value=freq;o.type='triangle'
+      if(freq<150)o.frequency.exponentialRampToValueAtTime(28,t+duration)
+    }else o.buffer=noise
+    v.gain.setValueAtTime(vol,t);v.gain.exponentialRampToValueAtTime(.0001,t+duration)
+    o.connect(v).connect(ac.destination);o.start(t);o.stop(t+duration)
+  }
+  function effects(b,game,digit){
+    shake=Math.max(shake,digit?9:4);pop=Math.max(pop,digit?1:.38)
+    if(clock-lastSound>.055||digit){
+      lastSound=clock;note(110,.24,.29);note(0,.062,.18)
+      const f=440+Math.min(game.combo,40)*17
+      note(f,.07,.16)
+      if(game.mult>=5||digit)note(f*1.5,.05,.19,.04)
+      if(game.mult>=30||digit)note(f*2,.04,.22,.08)
+    }
+    for(let i=0;i<12&&particles.length<180;i++)particles.push({
+      x:b.x,y:b.y,vx:Math.random()*320-160,vy:-Math.random()*235,
+      life:.35+Math.random()*.5,color:[white,gold,ink,'#90dcff'][i%4],s:3+Math.random()*7})
+  }
+  function reset(){
+    g=createGame(Math.random,effects);particles=[];pop=shake=0
+    window.__kaitai={tapPillar:g.tapPillar,get pillars(){return g.state==='ready'?g.pillars.map(({x,y})=>({x,y})):[]}}
+    for(const k of ['state','reward','destroyed','totalBlocks','fullDemolition','cumulative','rank','isNarigin'])
+      Object.defineProperty(window.__kaitai,k,{get:()=>g[k]})
+  }
+  reset()
+  function target(x,y){
+    return g.pillars.findIndex(b=>Math.abs(x-b.x)<22&&Math.abs(y-b.y)<b.h/2+4)
+  }
+  function pointer(e){
+    const r=canvas.getBoundingClientRect()
+    return [(e.clientX-r.left)*450/r.width,(e.clientY-r.top)*800/r.height]
+  }
+  canvas.onpointermove=e=>{
+    const [x,y]=pointer(e)
+    canvas.style.cursor=(g.state==='ready'&&target(x,y)>=0||g.state==='result'&&x>51&&x<399&&y>659&&y<736)?'pointer':'default'
+  }
+  canvas.onpointerdown=e=>{
+    const [x,y]=pointer(e)
+    if(g.state==='ready'&&target(x,y)>=0){sound();g.tapPillar(target(x,y))}
+    else if(g.state==='result'&&x>51&&x<399&&y>659&&y<736){reset();note(660,.1,.12)}
+  }
+  function city(){
+    box(-15,0,480,700,gradient(85,585,'#269af5','#70dbff','#fff6cb'))
+    for(const [x,y,s] of [[-44,210,1],[295,175,.78],[197,345,1.15],[-60,440,.8],[337,265,.44]]){
+      c.save();c.translate(x,y);c.scale(s,s)
+      box(0,0,211,9,'#ffffffbf',6);box(25,-12,143,18,white,10)
+      box(58,-31,76,34,white,18);box(115,-21,32,25,white,12);c.restore()
+    }
+    for(let j=0;j<2;j++){
+      for(let i=0;i<12;i++){
+        const x=i*48-25+j*17,y=375+j*119+(i*73+j*51)%137
+        const col=j?'#4c89b6':'#85c5e1'
+        box(x+10,y-12,23,15,col);box(x,y,46,700-y,col)
+        box(x,y,8,700-y,'#12447422')
+        for(let a=x+13;a<x+43;a+=10)for(let b=y+9;b<680;b+=15)box(a,b,5,8,'#dbffff73')
+      }
+    }
+    // Lattice crane above the shorter building.
+    const steel='#385d83'
+    box(375,272,5,261,steel);box(396,272,5,261,steel)
+    for(let y=275;y<492;y+=21)poly(steel,378,y,398,y+20,398,y+25,378,y+5)
+    poly(steel,288,288,387,236,432,288,426,288,387,240,294,288)
+    box(384,234,6,63,steel);box(383,230,8,6,red)
+    box(273,286,164,15,'#ffc340',1,steel,3)
+    for(let x=275;x<430;x+=15)poly(steel,x,288,x+12,299,x+16,299,x+4,288)
+    box(411,301,24,21,steel);box(356,300,26,24,'#ffa62c',2,steel,3);box(359,303,15,13,'#b6edff')
+    box(307,301,2,54,steel);box(301,352,14,11,gold,2,steel)
+    label('J',308,370,16,steel)
+    box(-10,ground,470,120,'#374665');box(-10,ground,470,6,'#bbcde0')
+    for(let x=0;x<470;x+=55)box(x,706,31,4,'#8898b2')
+  }
+  const bg=document.createElement('canvas')
+  bg.width=900;bg.height=1600;city();bg.getContext('2d').drawImage(canvas,0,0)
+  function drawBlock(b){
+    const {w,h,type,row}=b,x=-w/2,y=-h/2
+    c.save();c.translate(b.x,b.y);c.rotate(b.a)
+    if(type==='floor'){
+      box(x,y,w,h,'#8ca0be',1,ink,2);box(x+2,y+1,w-4,2,'#e5f6ff')
+      for(let i=x+12;i<w/2;i+=30)box(i,0,3,2,ink)
+    }else if(type==='pillar'){
+      const pulse=g.state==='ready'?.5+.5*Math.sin(clock*4+row.i*.45):0
+      box(x-2,y,w+4,h,'#eb6620',3,ink,3)
+      box(x+1,y+1,w-4,h-5,pulse>.55?'#fff26a':'#ffce26',2)
+      box(x+2,y+2,4,h-8,'#fff9ab')
+      for(const j of [-6,2])poly(ink,-8,j-2,0,j+2,8,j-2,8,j+3,0,j+7,-8,j+3)
+      box(x,y,w,3,'#fff7a1');box(x,-y-4,w,3,'#ff9222')
+    }else if(type==='glass'){
+      box(x,y,w,h,row.rich?'#ef9c20':row.main?'#1e548c':'#38517d',0,ink)
+      box(x+3,y+4,w-6,h-9,gradient(y,h,...(row.rich?['#ffe352','#ff9136']:row.main?['#77eeff','#2287db']:['#bcbcff','#6078c3'])))
+      poly('#ffffff55',x+4,y+5,4,y+5,x+4,8)
+      box(x+3,7,w-6,2,'#ffffff66')
+    }else if(type==='office'){
+      box(x,y,w,h,gradient(y,h,'#fff57e','#ff9b0a'),0,ink,3)
+      for(const s of [-1,1]){
+        box(s*61-5,y,10,h,'#ffe577',0,'#ce7000')
+        label('✦',s*44,0,18,white)
+      }
+      poly('#953714',-25,-10,-12,-2,0,-15,12,-2,25,-10,19,9,-19,9)
+      box(-19,11,38,3,'#953714');label('◆',0,0,13,gold)
+    }else if(type==='car'){
+      poly(ink,-43,9,-42,-3,-23,-6,-11,-13,14,-13,26,-5,42,-2,43,9)
+      box(-40,-3,80,11,red,4);poly(red,-27,-2,-10,-11,14,-11,27,-2)
+      poly(ink,-18,-4,-9,-10,0,-10,0,-4);poly(ink,3,-10,13,-10,21,-4,3,-4)
+      box(30,-2,9,4,white,2);box(-31,2,57,2,'#ff9570')
+      for(const i of [-25,25]){box(i-7,0,14,14,ink,7);box(i-3,4,6,6,white,3)}
+    }else{
+      box(x,-5,w,17,'#00c9f4',3,ink,3);box(x+2,-4,w-4,4,white)
+      for(let i=x+6;i<65;i+=19)box(i,4,12,3,'#72f6ff',2)
+      for(const i of [36,50]){box(i,-18,5,27,ink,2);box(i+1,-17,2,24,white)}
+      box(40,-13,11,3,ink)
+      box(-52,-12,32,12,red,6,ink);box(-44,-12,15,12,white)
+    }
+    c.restore()
+  }
+  function hud(){
+    box(0,0,450,94,ink);hazard(94)
+    if(g.state==='ready'){
+      c.save();c.translate(92,46);c.rotate(-.065)
+      box(-47,-38,94,29,red,5)
+      label('爆裂！',3,-24,22)
+      label('解体王',0,17,46,'#b94918',169,7)
+      label('解体王',0,12,46,gold,169)
+      c.restore()
+      box(190,11,246,72,'#071327',10,'#374767')
+      label('解 体 報 酬',313,29,15,'#a7c7eb')
+      label(money(0),313,59,37,gold)
+      if(g.isNarigin){
+        box(265,119,173,38,ink,8,gold)
+        label('★ 成金タワー ★',351,138,19,gold)
+      }
+    }else{
+      label('解 体 報 酬',225,19,16,'#a7c7eb')
+      label(money(g.reward),225,59,49+15*pop,pop>.57?white:gold,390+54*pop,6)
+      if(g.combo)label(g.combo+' COMBO  ×'+g.mult,225,131,29+pop*4,gold,415,8)
+    }
+    box(0,720,450,80,ink)
+    if(g.state==='ready'){
+      label('▼',36,758+4*Math.sin(clock*5),22,gold)
+      label('柱を1本タップして消せ！',230,757,29,white,343)
+      label('▼',414,758+4*Math.sin(clock*5),22,gold)
+    }else{
+      label('破壊率',69,758,19)
+      box(115,749,228,18,'#374767',8)
+      box(115,749,228*g.destroyed/g.totalBlocks,18,gold,8)
+      label(Math.floor(100*g.destroyed/g.totalBlocks)+'%',392,758,23,gold)
+    }
+    hazard(790)
+  }
+  function result(){
+    box(0,0,450,800,'#06112ad9')
+    box(20,57,410,704,ink,22,'#587595',3)
+    label('◆  解 体 結 果  ◆',225,103,23,gold)
+    label('最終報酬',225,154,18)
+    label(money(g.reward),225,205,53,gold,380)
+    const pct=Math.floor(100*g.destroyed/g.totalBlocks)
+    label('破壊率 '+pct+'%　'+(g.fullDemolition?'全壊ボーナス ×3':'全壊ボーナスなし'),225,263,20,g.fullDemolition?gold:white)
+    if(pct>=90&&!g.fullDemolition)label('惜しい！あと少しで全壊だった',225,295,17,'#ff9559')
+    label(g.reward>g.previous?'★ 自己ベスト更新！':'自己ベストまで '+money(g.best-g.reward),225,335,21,gold)
+    label('前回までの自己ベスト  '+money(g.previous),225,366,16,'#c6d9ee')
+    const t=tier(g.cumulative),card=[['#fffbee','#ded2b7'],['#e9eff5','#99afc7'],['#a1b4ca','#fff','#a4bccd'],['#ffdf68','#fff6ba','#e8a639'],['#ffa929','#fff8ab','#ffbe26','#fff596'],['#ff98ac','#fff684','#96ffe8','#a8aeff','#ffb4fc']][t]
+    box(46,404,358,218,gradient(404,218,...card),14,white)
+    box(54,412,342,202,'transparent',10,ink)
+    label('解 体 業 許 可 証',225,441,21,ink)
+    box(70,460,310,2,ink)
+    label(g.rank,225,500,36,ink)
+    label('累計報酬  '+money(g.cumulative),225,550,18,ink,310)
+    label(t===5?'★ 最高称号 ★':'次の称号まであと '+money(limits[t+1]-g.cumulative),225,584,15,ink,310)
+    box(51,666,348,72,'#db7620',14)
+    box(51,659,348,70,gold,14)
+    label('もう1回',225,694,32,ink)
+  }
+  let prev=performance.now(),acc=0,started
+  function frame(now){
+    const delta=Math.min(.1,(now-prev)/1000);prev=now;clock+=delta
+    if(g.state==='collapsing'){
+      started??=now
+      acc+=delta*.64
+      while(acc>=dt){g.step();acc-=dt}
+      if(now-started>=24990&&g.state==='collapsing'){g.time=25;g.step()}
+      if(g.state==='result')[523,659,784,1046].forEach((f,i)=>note(f,.12,.46,i*.105))
+    }else{started=null;acc=0}
+    pop=Math.max(0,pop-delta*3);shake*=Math.exp(-delta*8)
+    c.save();c.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake)
+    c.drawImage(bg,0,0,450,800)
+    for(const b of g.blocks)if(b.status!=='dead')drawBlock(b)
+    particles=particles.filter(p=>p.life>0)
+    for(const p of particles){
+      p.life-=delta;p.x+=p.vx*delta;p.y+=p.vy*delta;p.vy+=500*delta
+      box(p.x,p.y,p.s,p.s,p.color)
+    }
+    c.restore()
+    hud()
+    if(g.state==='result')result()
+    requestAnimationFrame(frame)
+  }
+  requestAnimationFrame(frame)
+}
