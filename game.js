@@ -3,6 +3,8 @@ const prices={glass:5000,floor:50000,pillar:10000,car:800000,pool:3000000,office
 const ranks=['見習い','ハンマー係','現場監督','解体社長','都市の天敵','更地の神']
 const limits=[0,3e7,3e8,3e9,3e10,3e11], key='kaitaiou_v1', ground=691, dt=1/60
 const tier=n=>limits.filter(x=>n>=x).length-1
+const artLimits={'崩壊の格':25,'連鎖の広がり':30,'崩壊の間合い':25,'全壊のドラマ':20}
+const stylePoints={'沈み込み':5,'横流れ':8,'パンケーキ':12,'吹き飛び':15,'横倒し':18,'ドミノ':25}
 function createGame(random=Math.random,fx=()=>{}){
   let saved={}
   try{saved=JSON.parse(localStorage.getItem(key))||{}}catch{}
@@ -14,6 +16,33 @@ function createGame(random=Math.random,fx=()=>{}){
   const kind=Math.floor(random()*types.length),extra=Math.floor(random()*2)
   const luck={safe:0,events:[],bonus:0}
   Object.assign(g,{buildingType:types[kind],patterns:[],luck})
+  const art=g.art={total:0,breakdown:Object.fromEntries(Object.keys(artLimits).map(k=>[k,0]))}
+  g.bestArt=saved.bestArt??0
+  const damagedRows=new Set(),damagedTowers=new Set()
+  let firstBreak,nearFull,rhythm=0
+  function judge(row){
+    damagedRows.add(row)
+    damagedTowers.add(row.rows)
+    // Exclude the manual tap and the settling time after the last break.
+    if(g.destroyed>1){
+      firstBreak??=g.time
+      const gap=g.time-last
+      if(gap>=.12&&gap<1.2)rhythm+=gap<=.55?5:2
+    }
+    const ratio=g.destroyed/g.totalBlocks
+    if(ratio>=.9)nearFull??=g.time
+    const scores=art.breakdown
+    const style=Math.max(0,...g.patterns.map(name=>stylePoints[name]))
+    scores['崩壊の格']=Math.round(style*Math.min(1,g.destroyed/20))
+    scores['連鎖の広がり']=Math.min(30,3*(damagedRows.size-1)+9*(damagedTowers.size-1))
+    scores['崩壊の間合い']=Math.min(15,rhythm)+Math.min(10,Math.round(3*(g.time-(firstBreak??g.time))))
+    if(ratio>=.98&&!scores['全壊のドラマ']){
+      const wait=g.time-nearFull
+      scores['全壊のドラマ']=wait>=.2&&wait<=1.2?20:10
+    }
+    art.total=Object.values(scores).reduce((a,b)=>a+b,0)
+    if(art.total>=70)g.artMoment??=g.time
+  }
   function tower(center,width,h,n,main,shape=()=>[center,width]){
     const rows=[]
     towers.push(rows)
@@ -75,11 +104,12 @@ function createGame(random=Math.random,fx=()=>{}){
     if(b.type==='pillar'||b.type==='floor')fail(b.row,dir)
     if(b===safe)luck.safe++
     g.combo=g.time-last<.84?g.combo+1:1
-    last=g.time
     g.mult=[1,2,5,10,30,100][[3,7,15,28,55].filter(n=>g.combo>=n).length]
     const old=g.reward
     g.reward+=prices[b.type]*g.mult
     g.destroyed++
+    judge(b.row)
+    last=g.time
     fx(b,g,String(old).length<String(g.reward).length)
   }
   function tapPillar(i){
@@ -203,7 +233,9 @@ function createGame(random=Math.random,fx=()=>{}){
       g.reward+=luck.bonus
       g.previous=g.best;g.best=Math.max(g.best,g.reward)
       g.cumulative+=g.reward
-      try{localStorage.setItem(key,JSON.stringify({best:g.best,cumulative:g.cumulative}))}catch{}
+      g.artRecord=art.total>g.bestArt
+      g.bestArt=Math.max(g.bestArt,art.total)
+      try{localStorage.setItem(key,JSON.stringify({best:g.best,cumulative:g.cumulative,bestArt:g.bestArt}))}catch{}
     }
   }
   return g
@@ -277,7 +309,7 @@ function start(){
   function reset(){
     g=createGame(Math.random,effects);particles=[];pop=shake=0
     window.__kaitai={tapPillar:g.tapPillar,get pillars(){return g.state==='ready'?g.pillars.map(({x,y})=>({x,y})):[]}}
-    for(const k of ['state','reward','destroyed','totalBlocks','fullDemolition','cumulative','rank','isNarigin','buildingType','patterns','luck'])
+    for(const k of ['state','reward','destroyed','totalBlocks','fullDemolition','cumulative','rank','isNarigin','buildingType','patterns','luck','art','bestArt'])
       Object.defineProperty(window.__kaitai,k,{get:()=>g[k]})
   }
   reset()
@@ -384,6 +416,7 @@ function start(){
       label(money(g.reward),225,59,49+15*pop,pop>.57?white:gold,390+54*pop,6)
       const news=[g.luck.safe?'金庫ヒット +40%':'',...g.luck.events.map(e=>e==='連鎖賞'?'連鎖賞 +60%':e==='大当たり'?'大当たり +200%':e)].filter(Boolean)
       if(news.length)label(news.join('  /  '),225,169,20,gold,410,6)
+      if(g.time-g.artMoment<.8)label('★ 芸術的！',225,211,30,'#75ffee',340,7)
       if(g.combo)label(g.combo+' COMBO  ×'+g.mult,225,131,29+pop*4,gold,415,8)
     }
     box(0,720,450,80,ink)
@@ -401,27 +434,37 @@ function start(){
   }
   function result(){
     box(0,0,450,800,'#06112ad9')
-    box(20,57,410,704,ink,22,'#587595',3)
-    label('◆  解 体 結 果  ◆',225,85,21,gold)
-    label(g.buildingType+'  /  '+g.patterns.join('・'),225,119,16,white,374)
+    box(20,25,410,744,ink,22,'#587595',3)
+    label('◆  解 体 結 果  ◆',225,51,21,gold)
+    label(g.buildingType+'  /  '+g.patterns.join('・'),225,80,16,white,374)
     const {safe,events,safeBonus,eventBonus}=g.luck
     label([safe?'金庫 +'+money(safeBonus):'金庫なし',events[0]||'イベントなし'].join('　')+
-      (eventBonus?' +'+money(eventBonus):''),225,389,15,gold,370)
-    label('最終報酬',225,154,18)
-    label(money(g.reward),225,205,53,gold,380)
+      (eventBonus?' +'+money(eventBonus):''),225,224,15,gold,370)
+    label('最終報酬',225,108,18)
+    label(money(g.reward),225,151,53,gold,380)
     const pct=Math.floor(100*g.destroyed/g.totalBlocks)
-    label('破壊率 '+pct+'%　'+(g.fullDemolition?'全壊ボーナス ×3':'全壊ボーナスなし'),225,263,20,g.fullDemolition?gold:white)
-    if(pct>=90&&!g.fullDemolition)label('惜しい！あと少しで全壊だった',225,295,17,'#ff9559')
-    label(g.reward>g.previous?'★ 自己ベスト更新！':'自己ベストまで '+money(g.best-g.reward),225,335,21,gold)
-    label('前回までの自己ベスト  '+money(g.previous),225,366,16,'#c6d9ee')
+    label('破壊率 '+pct+'%　'+(g.fullDemolition?'全壊ボーナス ×3':'全壊ボーナスなし'),225,197,20,g.fullDemolition?gold:white)
+    if(pct>=90&&!g.fullDemolition)label('惜しい！あと少しで全壊だった',225,250,17,'#ff9559')
+    label(g.reward>g.previous?'★ 自己ベスト更新！':'自己ベストまで '+money(g.best-g.reward),225,277,21,gold)
+    label('前回までの自己ベスト  '+money(g.previous),225,304,16,'#c6d9ee')
     const t=tier(g.cumulative),card=[['#fffbee','#ded2b7'],['#e9eff5','#99afc7'],['#a1b4ca','#fff','#a4bccd'],['#ffdf68','#fff6ba','#e8a639'],['#ffa929','#fff8ab','#ffbe26','#fff596'],['#ff98ac','#fff684','#96ffe8','#a8aeff','#ffb4fc']][t]
-    box(46,404,358,218,gradient(404,218,...card),14,white)
-    box(54,412,342,202,'transparent',10,ink)
-    label('解 体 業 許 可 証',225,441,21,ink)
-    box(70,460,310,2,ink)
-    label(g.rank,225,500,36,ink)
-    label('累計報酬  '+money(g.cumulative),225,550,18,ink,310)
-    label(t===5?'★ 最高称号 ★':'次の称号まであと '+money(limits[t+1]-g.cumulative),225,584,15,ink,310)
+    const mint='#75ffee'
+    box(40,325,370,137,'#082836',14,mint)
+    label('芸術点  '+g.art.total+' / 100点',56,352,24,mint,196,0,'left')
+    label((g.artRecord?'★ 更新！ ':'')+'最高 '+g.bestArt+'点',394,352,16,mint,134,0,'right')
+    box(55,375,340,1,'#39717a')
+    Object.entries(g.art.breakdown).forEach(([name,value],i)=>{
+      const x=54+176*(i%2),y=401+34*Math.floor(i/2)
+      label(name,x,y,15,white,99,0,'left')
+      label(value+'/'+artLimits[name],x+163,y,17,mint,59,0,'right')
+    })
+    box(46,477,358,165,gradient(477,165,...card),14,white)
+    box(54,485,342,149,'transparent',10,ink)
+    label('解 体 業 許 可 証',225,505,19,ink)
+    box(70,520,310,2,ink)
+    label(g.rank,225,546,33,ink)
+    label('累計報酬  '+money(g.cumulative),225,584,18,ink,310)
+    label(t===5?'★ 最高称号 ★':'次の称号まであと '+money(limits[t+1]-g.cumulative),225,612,15,ink,310)
     box(51,666,348,72,'#db7620',14)
     box(51,659,348,70,gold,14)
     label('もう1回',225,694,32,ink)
